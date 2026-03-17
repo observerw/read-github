@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Shared parsing and endpoint helpers live next to the tool scripts.
+source "$SCRIPT_DIR/common.sh"
+
+usage() {
+  cat <<'EOF'
+Usage:
+  scripts/read OWNER/REPO PATH [--ref REF]
+  scripts/read https://github.com/OWNER/REPO/blob/REF/PATH [--ref REF]
+EOF
+}
+
+main() {
+  local ref=""
+  local -a positional=()
+  local repo_input path endpoint metadata_type
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --ref)
+        [[ $# -ge 2 ]] || die "--ref requires a value"
+        ref="$2"
+        shift 2
+        ;;
+      -h|--help)
+        usage
+        exit 0
+        ;;
+      *)
+        positional+=("$1")
+        shift
+        ;;
+    esac
+  done
+
+  [[ "${#positional[@]}" -ge 1 ]] || {
+    usage >&2
+    exit 1
+  }
+
+  repo_input="${positional[0]}"
+  parse_repo_input "$repo_input"
+
+  path="${positional[1]:-${URL_PATH:-}}"
+  path="$(strip_leading_slash "${path:-}")"
+  [[ -n "$path" ]] || die "A file path is required"
+
+  if [[ -z "$ref" && -n "${URL_REF:-}" ]]; then
+    ref="$URL_REF"
+  fi
+
+  need_cmd gh
+
+  endpoint="$(resolve_endpoint "$REPO" "$path")"
+
+  if [[ -n "$ref" ]]; then
+    metadata_type="$(gh api "$endpoint" --raw-field ref="$ref" --jq '.type')"
+  else
+    metadata_type="$(gh api "$endpoint" --jq '.type')"
+  fi
+
+  [[ "$metadata_type" == "file" ]] || die "Path is not a file: $REPO/$path"
+
+  if [[ -n "$ref" ]]; then
+    gh api "$endpoint" --raw-field ref="$ref" --header 'Accept: application/vnd.github.raw'
+  else
+    gh api "$endpoint" --header 'Accept: application/vnd.github.raw'
+  fi
+}
+
+main "$@"

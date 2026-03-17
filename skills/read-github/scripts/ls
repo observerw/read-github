@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Shared parsing and endpoint helpers live next to the tool scripts.
+source "$SCRIPT_DIR/common.sh"
+
+usage() {
+  cat <<'EOF'
+Usage:
+  scripts/ls OWNER/REPO [PATH] [--ref REF] [--json]
+  scripts/ls https://github.com/OWNER/REPO[/tree/REF/PATH] [--ref REF] [--json]
+EOF
+}
+
+main() {
+  local ref=""
+  local emit_json=0
+  local -a positional=()
+  local repo_input path endpoint
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --ref)
+        [[ $# -ge 2 ]] || die "--ref requires a value"
+        ref="$2"
+        shift 2
+        ;;
+      --json)
+        emit_json=1
+        shift
+        ;;
+      -h|--help)
+        usage
+        exit 0
+        ;;
+      *)
+        positional+=("$1")
+        shift
+        ;;
+    esac
+  done
+
+  [[ "${#positional[@]}" -ge 1 ]] || {
+    usage >&2
+    exit 1
+  }
+
+  repo_input="${positional[0]}"
+  parse_repo_input "$repo_input"
+
+  path="${positional[1]:-${URL_PATH:-}}"
+  path="$(strip_leading_slash "${path:-}")"
+  if [[ -z "$ref" && -n "${URL_REF:-}" ]]; then
+    ref="$URL_REF"
+  fi
+
+  need_cmd gh
+
+  endpoint="$(resolve_endpoint "$REPO" "$path")"
+
+  if [[ "$emit_json" -eq 1 ]]; then
+    if [[ -n "$ref" ]]; then
+      gh api "$endpoint" --raw-field ref="$ref"
+    else
+      gh api "$endpoint"
+    fi
+    return 0
+  fi
+
+  printf 'TYPE\tSIZE\tPATH\tSHA\n'
+  if [[ -n "$ref" ]]; then
+    gh api "$endpoint" --raw-field ref="$ref" --jq '
+      if type == "array" then
+        .[]
+      else
+        .
+      end
+      | [(.type // "unknown"), ((.size // 0) | tostring), (.path // ""), (.sha // "")]
+      | @tsv
+    '
+  else
+    gh api "$endpoint" --jq '
+      if type == "array" then
+        .[]
+      else
+        .
+      end
+      | [(.type // "unknown"), ((.size // 0) | tostring), (.path // ""), (.sha // "")]
+      | @tsv
+    '
+  fi
+}
+
+main "$@"
